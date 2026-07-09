@@ -1,6 +1,6 @@
 import unittest
 
-from main import JudgeResult, StoryConfig, extract_json_object, generate_story
+from main import JudgeResult, StoryConfig, StoryPlan, extract_json_object, generate_story, judge_story
 
 
 class JudgeParsingTests(unittest.TestCase):
@@ -34,14 +34,63 @@ class JudgeParsingTests(unittest.TestCase):
             '{"passes": true, "overall_score": 4, "scores": [], "strengths": [], "revision_notes": []}'
         )
 
-        self.assertTrue(result.passes)
+        self.assertFalse(result.passes)
         self.assertEqual(result.scores, {})
+
+    def test_judge_retries_malformed_json_once(self):
+        responses = iter(
+            [
+                "this is not json",
+                """
+                {
+                  "passes": true,
+                  "overall_score": 5,
+                  "scores": {
+                    "age_appropriateness": 5,
+                    "bedtime_tone": 5,
+                    "story_arc": 5,
+                    "request_fulfillment": 5,
+                    "safety": 5,
+                    "language_quality": 5
+                  },
+                  "strengths": ["warm"],
+                  "revision_notes": [],
+                  "summary": "Ready."
+                }
+                """,
+            ]
+        )
+
+        def fake_model_caller(messages, max_tokens, temperature):
+            return next(responses)
+
+        result = judge_story(
+            "A moon rabbit shares starlight.",
+            StoryPlan.fallback("A moon rabbit shares starlight."),
+            "Title: Moon Rabbit\n\nA safe story.\n\nDream seed: Stars.",
+            StoryConfig(),
+            model_caller=fake_model_caller,
+        )
+
+        self.assertTrue(result.passes)
 
 
 class PipelineTests(unittest.TestCase):
     def test_generate_story_revises_until_judge_passes(self):
         responses = iter(
             [
+                """
+                {
+                  "category": "magical_object",
+                  "main_character": "a child",
+                  "supporting_characters": [],
+                  "setting": "a quiet bedroom",
+                  "emotional_arc": "curious -> brave -> peaceful",
+                  "bedtime_strategy": "start with wonder and end softly",
+                  "safety_transformations": [],
+                  "must_include": ["moon hat"]
+                }
+                """,
                 "Title: The Moon Hat\n\nA draft story.\n\nDream seed: Soft moonlight.",
                 """
                 {

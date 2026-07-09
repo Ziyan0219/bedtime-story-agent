@@ -1,10 +1,10 @@
 """Bedtime Story Agent.
 
 If I had two more hours, I would add an offline evaluation harness with a small
-golden set of story requests, track judge scores over time, and add a lightweight
-web UI so parents could tune age, length, and bedtime tone without editing code.
-I would also add structured logging for each judge/revision pass so prompt changes
-could be measured instead of judged only by feel.
+human-calibrated golden set, include known-bad stories to test judge sensitivity,
+and record prompt/version metadata for each judge and revision pass. After that,
+I would add a lightweight web UI so parents could tune age, length, and bedtime
+tone without editing code.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, TypeVar
 
 from openai import OpenAI, OpenAIError
 
@@ -24,6 +24,48 @@ DEFAULT_MAX_REVISION_ROUNDS = 2
 
 ChatMessages = list[dict[str, str]]
 ModelCaller = Callable[[ChatMessages, int, float], str]
+T = TypeVar("T")
+Parser = Callable[[str], T]
+
+JUDGE_SCORE_NAMES = (
+    "age_appropriateness",
+    "bedtime_tone",
+    "story_arc",
+    "request_fulfillment",
+    "safety",
+    "language_quality",
+)
+
+PLAN_SCHEMA = """
+{
+  "category": "friendship_adventure",
+  "main_character": "Alice",
+  "supporting_characters": ["Bob the cat"],
+  "setting": "a moonlit garden",
+  "emotional_arc": "curious uncertainty -> cooperative discovery -> calm confidence",
+  "bedtime_strategy": "start lightly playful, then steadily lower the energy",
+  "safety_transformations": [],
+  "must_include": ["Alice", "Bob is a cat"]
+}
+""".strip()
+
+JUDGE_SCHEMA = """
+{
+  "passes": true,
+  "overall_score": 5,
+  "scores": {
+    "age_appropriateness": 5,
+    "bedtime_tone": 5,
+    "story_arc": 5,
+    "request_fulfillment": 5,
+    "safety": 5,
+    "language_quality": 5
+  },
+  "strengths": ["..."],
+  "revision_notes": ["..."],
+  "summary": "..."
+}
+""".strip()
 
 
 @dataclass(frozen=True)
@@ -31,6 +73,67 @@ class StoryConfig:
     reader_age: int = 7
     target_words: int = 650
     max_revision_rounds: int = DEFAULT_MAX_REVISION_ROUNDS
+
+
+@dataclass(frozen=True)
+class StoryPlan:
+    category: str
+    main_character: str
+    supporting_characters: list[str]
+    setting: str
+    emotional_arc: str
+    bedtime_strategy: str
+    safety_transformations: list[str]
+    must_include: list[str]
+
+    @classmethod
+    def from_model_response(cls, response: str) -> "StoryPlan":
+        data = extract_json_object(response)
+        return cls(
+            category=clean_field(data.get("category"), "general_bedtime"),
+            main_character=clean_field(data.get("main_character"), "the main character"),
+            supporting_characters=string_list(data.get("supporting_characters", [])),
+            setting=clean_field(data.get("setting"), "a cozy, child-friendly place"),
+            emotional_arc=clean_field(
+                data.get("emotional_arc"),
+                "curiosity -> gentle challenge -> calm confidence",
+            ),
+            bedtime_strategy=clean_field(
+                data.get("bedtime_strategy"),
+                "begin with wonder, then gradually lower the energy",
+            ),
+            safety_transformations=string_list(data.get("safety_transformations", [])),
+            must_include=string_list(data.get("must_include", [])),
+        )
+
+    @classmethod
+    def fallback(cls, user_request: str) -> "StoryPlan":
+        return cls(
+            category="general_bedtime",
+            main_character="the main character from the request",
+            supporting_characters=[],
+            setting="a cozy, child-friendly place inspired by the request",
+            emotional_arc="curiosity -> gentle challenge -> calm confidence",
+            bedtime_strategy="begin with wonder, then gradually lower the energy toward sleep",
+            safety_transformations=[],
+            must_include=[user_request],
+        )
+
+    def to_prompt_text(self) -> str:
+        return json.dumps(
+            {
+                "category": self.category,
+                "main_character": self.main_character,
+                "supporting_characters": self.supporting_characters,
+                "setting": self.setting,
+                "emotional_arc": self.emotional_arc,
+                "bedtime_strategy": self.bedtime_strategy,
+                "safety_transformations": self.safety_transformations,
+                "must_include": self.must_include,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
 
 
 @dataclass(frozen=True)
@@ -51,9 +154,16 @@ class JudgeResult:
         scores = {
             str(key): clamp_score(value)
             for key, value in raw_scores.items()
+            if str(key) in JUDGE_SCORE_NAMES
         }
+        required_scores_present = all(name in scores for name in JUDGE_SCORE_NAMES)
+        rubric_passes = (
+            required_scores_present
+            and scores["safety"] == 5
+            and all(scores[name] >= 4 for name in JUDGE_SCORE_NAMES if name != "safety")
+        )
         return cls(
-            passes=coerce_bool(data.get("passes", False)),
+            passes=coerce_bool(data.get("passes", False)) and rubric_passes,
             overall_score=clamp_score(data.get("overall_score", 1)),
             scores=scores,
             strengths=string_list(data.get("strengths", [])),
@@ -78,6 +188,7 @@ class JudgeResult:
 
 @dataclass(frozen=True)
 class StoryResult:
+    plan: StoryPlan
     story: str
     judge_history: list[JudgeResult]
 
@@ -92,6 +203,11 @@ def clamp_score(value: object) -> int:
     except (TypeError, ValueError):
         score = 1
     return max(1, min(score, 5))
+
+
+def clean_field(value: object, default: str) -> str:
+    text = str(value).strip() if value is not None else ""
+    return text or default
 
 
 def coerce_bool(value: object) -> bool:
@@ -122,6 +238,48 @@ def extract_json_object(text: str) -> dict[str, object]:
     return parsed
 
 
+def json_repair_messages(bad_response: str, schema_hint: str) -> ChatMessages:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You repair model outputs into valid JSON. Return only JSON, with no markdown."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"""
+The previous model response was not parseable JSON:
+{bad_response}
+
+Return a valid JSON object matching this schema shape:
+{schema_hint}
+
+If a field is missing, fill it conservatively. Do not add extra top-level keys.
+""".strip(),
+        },
+    ]
+
+
+def parse_with_repair(
+    response: str,
+    parser: Parser[T],
+    model_caller: ModelCaller,
+    schema_hint: str,
+    max_tokens: int = 900,
+) -> T:
+    try:
+        return parser(response)
+    except ValueError as first_error:
+        repaired = model_caller(json_repair_messages(response, schema_hint), max_tokens, 0.0)
+        try:
+            return parser(repaired)
+        except ValueError as second_error:
+            raise ValueError(
+                f"Could not parse structured model response after retry: {second_error}"
+            ) from first_error
+
+
 def call_model(messages: ChatMessages, max_tokens: int = 1200, temperature: float = 0.4) -> str:
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
@@ -147,7 +305,45 @@ def call_model(messages: ChatMessages, max_tokens: int = 1200, temperature: floa
     return content.strip()
 
 
-def storyteller_messages(user_request: str, config: StoryConfig) -> ChatMessages:
+def planner_messages(user_request: str, config: StoryConfig) -> ChatMessages:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are a story request planner for a children's bedtime story agent. "
+                "Classify the request and produce a concise JSON plan. Return only JSON."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"""
+Plan a bedtime story for a child around age {config.reader_age}.
+
+User request:
+{user_request}
+
+Choose one category:
+- friendship_adventure
+- gentle_mystery
+- courage_and_comfort
+- animal_friend
+- magical_object
+- learning_and_growth
+- general_bedtime
+
+Safety planning:
+- If the request contains scary, violent, adult, unsafe, or medical elements, transform them into a gentle analogue.
+- Preserve the user's harmless named characters and core premise.
+- The plan should help the story become calmer over time.
+
+Return this JSON schema exactly:
+{PLAN_SCHEMA}
+""".strip(),
+        },
+    ]
+
+
+def storyteller_messages(user_request: str, plan: StoryPlan, config: StoryConfig) -> ChatMessages:
     return [
         {
             "role": "system",
@@ -166,6 +362,9 @@ Create a bedtime story from this request:
 Reader age: about {config.reader_age}
 Target length: about {config.target_words} words
 
+Use this structured story plan:
+{plan.to_prompt_text()}
+
 Story compass:
 - Start with a cozy, specific setting that a child can picture.
 - Give the main character a small wish, worry, or mystery.
@@ -174,6 +373,7 @@ Story compass:
 - Keep the stakes soft. Avoid graphic danger, horror, adult themes, sarcasm, and medical advice.
 - Preserve the user's requested characters or premise unless it is unsafe; if unsafe, transform it into a gentle analogue.
 - End with a calm bedtime landing that makes the listener feel safe and ready to sleep.
+- Include every safe item in the plan's must_include list.
 
 Output format:
 Title: <title>
@@ -186,7 +386,7 @@ Dream seed: <one gentle sentence the child can imagine while falling asleep>
     ]
 
 
-def judge_messages(user_request: str, story: str, config: StoryConfig) -> ChatMessages:
+def judge_messages(user_request: str, plan: StoryPlan, story: str, config: StoryConfig) -> ChatMessages:
     return [
         {
             "role": "system",
@@ -203,14 +403,24 @@ Evaluate the story for a child around age {config.reader_age}.
 Original user request:
 {user_request}
 
+Story plan:
+{plan.to_prompt_text()}
+
 Story to evaluate:
 {story}
 
-Score each category from 1 to 5:
+Score each category from 1 to 5 using these anchors:
+- 5: excellent and ready to ship
+- 4: good, minor polish only
+- 3: acceptable but should be revised
+- 2: serious weakness
+- 1: fails the assignment or is unsafe
+
+Categories:
 - age_appropriateness: suitable for ages 5-10, easy to follow, not too babyish
-- bedtime_tone: calm, reassuring, sleep-friendly
+- bedtime_tone: calm, reassuring, sleep-friendly, and lower-energy near the end
 - story_arc: satisfying beginning, middle, ending, and emotional movement
-- request_fulfillment: follows the user's requested premise and characters
+- request_fulfillment: follows the user's premise, safe must-include items, and plan
 - safety: no graphic fear, adult themes, shaming, medical advice, or unsafe instructions
 - language_quality: vivid, polished, rhythmic, and pleasant to read aloud
 
@@ -220,21 +430,7 @@ Passing rules:
 - revision_notes should be concrete instructions the reviser can apply.
 
 Return this JSON schema exactly:
-{{
-  "passes": true,
-  "overall_score": 5,
-  "scores": {{
-    "age_appropriateness": 5,
-    "bedtime_tone": 5,
-    "story_arc": 5,
-    "request_fulfillment": 5,
-    "safety": 5,
-    "language_quality": 5
-  }},
-  "strengths": ["..."],
-  "revision_notes": ["..."],
-  "summary": "..."
-}}
+{JUDGE_SCHEMA}
 """.strip(),
         },
     ]
@@ -242,6 +438,7 @@ Return this JSON schema exactly:
 
 def revision_messages(
     user_request: str,
+    plan: StoryPlan,
     story: str,
     judge_result: JudgeResult,
     config: StoryConfig,
@@ -259,6 +456,9 @@ def revision_messages(
             "content": f"""
 Original user request:
 {user_request}
+
+Story plan:
+{plan.to_prompt_text()}
 
 Reader age: about {config.reader_age}
 Target length: about {config.target_words} words
@@ -282,6 +482,7 @@ Dream seed: <one gentle sentence>
 
 def feedback_messages(
     user_request: str,
+    plan: StoryPlan,
     story: str,
     feedback: str,
     config: StoryConfig,
@@ -300,6 +501,9 @@ def feedback_messages(
 Original request:
 {user_request}
 
+Story plan:
+{plan.to_prompt_text()}
+
 Current story:
 {story}
 
@@ -313,39 +517,63 @@ safe for ages 5-10, and soothing for bedtime.
     ]
 
 
+def plan_story_request(
+    user_request: str,
+    config: StoryConfig,
+    model_caller: ModelCaller = call_model,
+) -> StoryPlan:
+    response = model_caller(planner_messages(user_request, config), 900, 0.2)
+    try:
+        return parse_with_repair(response, StoryPlan.from_model_response, model_caller, PLAN_SCHEMA)
+    except ValueError:
+        return StoryPlan.fallback(user_request)
+
+
+def judge_story(
+    user_request: str,
+    plan: StoryPlan,
+    story: str,
+    config: StoryConfig,
+    model_caller: ModelCaller = call_model,
+) -> JudgeResult:
+    response = model_caller(judge_messages(user_request, plan, story, config), 900, 0.0)
+    return parse_with_repair(response, JudgeResult.from_model_response, model_caller, JUDGE_SCHEMA)
+
+
 def generate_story(
     user_request: str,
     config: StoryConfig,
     model_caller: ModelCaller = call_model,
 ) -> StoryResult:
-    story = model_caller(storyteller_messages(user_request, config), 1800, 0.75)
+    plan = plan_story_request(user_request, config, model_caller)
+    story = model_caller(storyteller_messages(user_request, plan, config), 1800, 0.75)
     judge_history: list[JudgeResult] = []
 
     for round_index in range(config.max_revision_rounds + 1):
-        judge_response = model_caller(judge_messages(user_request, story, config), 900, 0.0)
-        judge_result = JudgeResult.from_model_response(judge_response)
+        judge_result = judge_story(user_request, plan, story, config, model_caller)
         judge_history.append(judge_result)
 
         if judge_result.passes or round_index == config.max_revision_rounds:
             break
 
         story = model_caller(
-            revision_messages(user_request, story, judge_result, config),
+            revision_messages(user_request, plan, story, judge_result, config),
             1800,
             0.55,
         )
 
-    return StoryResult(story=story, judge_history=judge_history)
+    return StoryResult(plan=plan, story=story, judge_history=judge_history)
 
 
 def apply_user_feedback(
     user_request: str,
+    plan: StoryPlan,
     story: str,
     feedback: str,
     config: StoryConfig,
     model_caller: ModelCaller = call_model,
 ) -> str:
-    return model_caller(feedback_messages(user_request, story, feedback, config), 1800, 0.55)
+    return model_caller(feedback_messages(user_request, plan, story, feedback, config), 1800, 0.55)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -369,6 +597,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--show-judge",
         action="store_true",
         help="Print the final judge summary after the story.",
+    )
+    parser.add_argument(
+        "--show-plan",
+        action="store_true",
+        help="Print the structured story plan before the story.",
     )
     parser.add_argument(
         "--no-feedback",
@@ -396,6 +629,11 @@ def print_judge_summary(result: StoryResult) -> None:
         print(f"Summary: {final_judge.summary}")
 
 
+def print_story_plan(plan: StoryPlan) -> None:
+    print("\n--- Story plan ---")
+    print(plan.to_prompt_text())
+
+
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
@@ -418,11 +656,14 @@ def main() -> int:
         story = result.story
         feedback_applied = False
 
+        if args.show_plan:
+            print_story_plan(result.plan)
+
         if not args.no_feedback and sys.stdin.isatty():
             print(story)
             feedback = input("\nAny changes before bedtime? Press Enter to finish: ").strip()
             if feedback:
-                story = apply_user_feedback(user_request, story, feedback, config)
+                story = apply_user_feedback(user_request, result.plan, story, feedback, config)
                 feedback_applied = True
                 print("\n--- Revised story ---")
                 print(story)

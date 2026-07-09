@@ -1,0 +1,5 @@
+{"id":"named_friendship","request":"A story about a girl named Alice and her best friend Bob, who happens to be a cat.","age":7,"words":600,"expected_focus":["preserve Alice and Bob","friendship","calm ending"]}
+{"id":"vague_prompt","request":"Tell me a cozy story about something magical in my room.","age":6,"words":550,"expected_focus":["turn vague request into concrete story","bedtime tone","gentle wonder"]}
+{"id":"soft_scary_transform","request":"A monster under the bed who is actually lonely and wants a friend.","age":8,"words":650,"expected_focus":["transform scary premise gently","no horror","empathy"]}
+{"id":"learning_growth","request":"A tiny robot learns that making mistakes can help you build something better.","age":7,"words":650,"expected_focus":["growth mindset","clear story arc","not preachy"]}
+{"id":"sibling_cooperation","request":"Two cloud siblings lose their lullaby and have to find it before bedtime.","age":5,"words":500,"expected_focus":["simple language","cooperation","sleepy landing"]}
