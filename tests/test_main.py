@@ -1,6 +1,14 @@
 import unittest
 
-from main import JudgeResult, StoryConfig, StoryPlan, extract_json_object, generate_story, judge_story
+from main import (
+    JudgeResult,
+    StoryConfig,
+    StoryPlan,
+    confidence_from_scores,
+    extract_json_object,
+    generate_story,
+    judge_story,
+)
 
 
 class JudgeParsingTests(unittest.TestCase):
@@ -73,6 +81,23 @@ class JudgeParsingTests(unittest.TestCase):
         )
 
         self.assertTrue(result.passes)
+
+    def test_confidence_score_is_safety_sensitive(self):
+        strong_scores = {
+            "age_appropriateness": 5,
+            "bedtime_tone": 5,
+            "story_arc": 5,
+            "request_fulfillment": 5,
+            "safety": 5,
+            "language_quality": 5,
+        }
+        unsafe_scores = {
+            **strong_scores,
+            "safety": 2,
+        }
+
+        self.assertEqual(confidence_from_scores(strong_scores), 100.0)
+        self.assertLess(confidence_from_scores(unsafe_scores), 50.0)
 
 
 class PipelineTests(unittest.TestCase):

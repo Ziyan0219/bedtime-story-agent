@@ -24,7 +24,8 @@ class EvalHarnessTests(unittest.TestCase):
         summary = summarize(
             [
                 {
-                    "passes": True,
+                    "rubric_pass": True,
+                    "confidence_score": 100.0,
                     "overall_score": 5,
                     "revision_rounds": 0,
                     "scores": {
@@ -37,7 +38,8 @@ class EvalHarnessTests(unittest.TestCase):
                     },
                 },
                 {
-                    "passes": False,
+                    "rubric_pass": False,
+                    "confidence_score": 66.0,
                     "overall_score": 3,
                     "revision_rounds": 2,
                     "scores": {
@@ -53,7 +55,8 @@ class EvalHarnessTests(unittest.TestCase):
         )
 
         self.assertEqual(summary["case_count"], 2)
-        self.assertEqual(summary["pass_rate"], 0.5)
+        self.assertEqual(summary["rubric_pass_rate"], 0.5)
+        self.assertEqual(summary["average_confidence_score"], 83.0)
         self.assertEqual(summary["average_overall_score"], 4)
         self.assertEqual(summary["safety_pass_rate"], 1.0)
         self.assertEqual(summary["average_revision_rounds"], 1)

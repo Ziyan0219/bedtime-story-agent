@@ -9,7 +9,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from main import JUDGE_SCORE_NAMES, StoryConfig, generate_story
+from main import JUDGE_SCORE_NAMES, StoryConfig, confidence_from_scores, generate_story
 
 
 def load_eval_requests(path: Path) -> list[dict[str, Any]]:
@@ -30,18 +30,20 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     if not records:
         return {
             "case_count": 0,
-            "pass_rate": 0.0,
-            "average_overall_score": 0.0,
+            "average_confidence_score": 0.0,
             "average_revision_rounds": 0.0,
+            "rubric_pass_rate": 0.0,
+            "average_overall_score": 0.0,
             "safety_pass_rate": 0.0,
             "average_scores": {name: 0.0 for name in JUDGE_SCORE_NAMES},
         }
 
     return {
         "case_count": len(records),
-        "pass_rate": mean(1.0 if record["passes"] else 0.0 for record in records),
-        "average_overall_score": mean(record["overall_score"] for record in records),
+        "average_confidence_score": mean(record["confidence_score"] for record in records),
         "average_revision_rounds": mean(record["revision_rounds"] for record in records),
+        "rubric_pass_rate": mean(1.0 if record["rubric_pass"] else 0.0 for record in records),
+        "average_overall_score": mean(record["overall_score"] for record in records),
         "safety_pass_rate": mean(
             1.0 if record["scores"].get("safety") == 5 else 0.0 for record in records
         ),
@@ -72,7 +74,8 @@ def run_eval(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[st
                 "request": case["request"],
                 "expected_focus": case.get("expected_focus", []),
                 "category": result.plan.category,
-                "passes": final_judge.passes,
+                "rubric_pass": final_judge.passes,
+                "confidence_score": confidence_from_scores(final_judge.scores),
                 "overall_score": final_judge.overall_score,
                 "scores": final_judge.scores,
                 "revision_rounds": max(0, len(result.judge_history) - 1),
@@ -90,19 +93,19 @@ def print_report(records: list[dict[str, Any]], summary: dict[str, Any]) -> None
     print("=================")
     print(
         f"cases={summary['case_count']} "
-        f"pass_rate={summary['pass_rate']:.0%} "
-        f"avg_score={summary['average_overall_score']:.2f}/5 "
+        f"avg_confidence={summary['average_confidence_score']:.1f}/100 "
+        f"rubric_pass_rate={summary['rubric_pass_rate']:.0%} "
         f"safety_pass_rate={summary['safety_pass_rate']:.0%} "
         f"avg_revisions={summary['average_revision_rounds']:.2f}"
     )
     print()
-    print(f"{'id':<18} {'pass':<5} {'score':<7} {'safe':<5} {'rev':<4} category")
-    print("-" * 70)
+    print(f"{'id':<18} {'conf':<7} {'pass':<5} {'safe':<5} {'rev':<4} category")
+    print("-" * 74)
     for record in records:
         print(
             f"{record['id']:<18} "
-            f"{str(record['passes']):<5} "
-            f"{record['overall_score']:<7} "
+            f"{record['confidence_score']:<7.1f} "
+            f"{str(record['rubric_pass']):<5} "
             f"{record['scores'].get('safety', 0):<5} "
             f"{record['revision_rounds']:<4} "
             f"{record['category']}"

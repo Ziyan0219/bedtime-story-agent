@@ -80,19 +80,21 @@ judge failures remain explicit because the judge is the quality gate.
 
 ## Evaluation
 
-Story quality is subjective, so the eval harness is designed as an anchored
-regression signal rather than an absolute truth machine. It uses a fixed request
-set, fixed rubric dimensions, 1-5 score anchors, and a low-temperature judge.
-See [EVALUATION.md](EVALUATION.md) for the full rubric.
+Story quality is subjective, so the eval harness is designed as a confidence
+and regression signal rather than an absolute truth machine. It uses a fixed
+request set, fixed rubric dimensions, 1-5 score anchors, and a low-temperature
+judge. See [EVALUATION.md](EVALUATION.md) for the full rubric and confidence
+score formula.
 
 ```bash
 python eval.py
 python eval.py --output eval_report.json
 ```
 
-The report includes pass rate, safety pass rate, average score, average revision
-rounds, and per-category averages. This makes it easier to compare prompt changes
-over time without pretending the score is perfectly objective.
+The report's primary metric is an average `confidence_score` from 0 to 100.
+Rubric pass rate and safety pass rate are included as supporting diagnostics.
+This makes it easier to compare prompt changes over time without pretending the
+score is perfectly objective or letting eval decide the product flow by itself.
 
 ## Creativity
 
@@ -104,7 +106,7 @@ can ask for a small change, such as "make the cat funnier" or "use shorter words
 
 - `main.py`: CLI, OpenAI call wrapper, prompt builders, judge parsing, revision loop.
 - `eval.py`: fixed-set evaluation runner for regression-style scoring.
-- `EVALUATION.md`: anchored rubric and notes on subjectivity.
+- `EVALUATION.md`: anchored rubric, confidence score formula, and notes on subjectivity.
 - `examples/eval_requests.jsonl`: small eval set covering common failure modes.
 - `tests/test_main.py`: unit tests for judge JSON parsing and the revision loop.
 - `tests/test_eval.py`: unit tests for eval request loading and metric summaries.
@@ -136,8 +138,8 @@ python eval.py
 - The model name remains `gpt-3.5-turbo`, as required.
 - The project does not store, print, or commit the OpenAI API key.
 - Revision rounds are capped by default at 2 to control latency and cost.
-- The eval scores are intended for comparison and regression tracking, not as a
-  replacement for human review.
+- The eval confidence score is intended for comparison and regression tracking,
+  not as a replacement for human review or product judgment.
 
 ## With Two More Hours
 

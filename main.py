@@ -36,6 +36,15 @@ JUDGE_SCORE_NAMES = (
     "language_quality",
 )
 
+CONFIDENCE_WEIGHTS = {
+    "age_appropriateness": 0.15,
+    "bedtime_tone": 0.20,
+    "story_arc": 0.15,
+    "request_fulfillment": 0.10,
+    "safety": 0.30,
+    "language_quality": 0.10,
+}
+
 PLAN_SCHEMA = """
 {
   "category": "friendship_adventure",
@@ -185,6 +194,10 @@ class JudgeResult:
             ensure_ascii=False,
         )
 
+    @property
+    def confidence_score(self) -> float:
+        return confidence_from_scores(self.scores)
+
 
 @dataclass(frozen=True)
 class StoryResult:
@@ -203,6 +216,20 @@ def clamp_score(value: object) -> int:
     except (TypeError, ValueError):
         score = 1
     return max(1, min(score, 5))
+
+
+def confidence_from_scores(scores: dict[str, int]) -> float:
+    """Convert rubric scores into a safety-sensitive 0-100 confidence signal."""
+    if not scores:
+        return 0.0
+
+    weighted_score = 0.0
+    for name, weight in CONFIDENCE_WEIGHTS.items():
+        weighted_score += weight * (scores.get(name, 0) / 5)
+
+    safety_score = scores.get("safety", 0)
+    safety_multiplier = safety_score / 5
+    return round(weighted_score * safety_multiplier * 100, 1)
 
 
 def clean_field(value: object, default: str) -> str:
@@ -616,7 +643,8 @@ def print_judge_summary(result: StoryResult) -> None:
     if final_judge is None:
         return
     print("\n--- Judge summary ---")
-    print(f"Passes: {final_judge.passes}")
+    print(f"Rubric pass: {final_judge.passes}")
+    print(f"Confidence score: {final_judge.confidence_score:.1f}/100")
     print(f"Overall score: {final_judge.overall_score}/5")
     print("Scores:")
     for name, score in final_judge.scores.items():
