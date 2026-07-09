@@ -32,25 +32,25 @@ The API key is read only from `OPENAI_API_KEY`; do not commit it.
 
 ```mermaid
 flowchart TD
-    User["User story request"] --> CLI["CLI input parser"]
-    CLI --> PlannerPrompt["Planner prompt"]
-    PlannerPrompt --> Planner["Request planner LLM<br/>gpt-3.5-turbo"]
-    Planner --> Plan["Structured story plan<br/>category, arc, safety transforms"]
-    Plan --> StoryPrompt["Storyteller prompt builder"]
-    StoryPrompt --> Storyteller["Storyteller LLM<br/>gpt-3.5-turbo"]
-    Storyteller --> Draft["Draft bedtime story"]
-    Draft --> JudgePrompt["Judge rubric prompt"]
-    JudgePrompt --> Judge["LLM judge<br/>gpt-3.5-turbo"]
-    Judge --> Decision{"Passes rubric?"}
-    Decision -- "No" --> RevisionPrompt["Revision prompt<br/>with judge notes"]
-    RevisionPrompt --> Storyteller
-    Decision -- "Yes or max rounds" --> FinalStory["Final story"]
-    FinalStory --> Feedback{"Optional user feedback"}
-    Feedback -- "Change request" --> FeedbackRevision["Feedback revision prompt"]
-    FeedbackRevision --> FeedbackStoryteller["Storyteller LLM<br/>gpt-3.5-turbo"]
-    FeedbackStoryteller --> Output
-    Feedback -- "Done" --> Output["Printed story"]
-    Eval["eval.py fixed request set"] --> PlannerPrompt
+    user[User story request] --> cli[CLI input parser]
+    cli --> planner_prompt[Planner prompt]
+    planner_prompt --> planner[Request planner LLM]
+    planner --> plan[Structured story plan]
+    plan --> story_prompt[Storyteller prompt]
+    story_prompt --> storyteller[Storyteller LLM]
+    storyteller --> draft[Draft bedtime story]
+    draft --> judge_prompt[Judge rubric prompt]
+    judge_prompt --> judge[LLM judge]
+    judge --> decision{Rubric pass}
+    decision -- No --> revision_prompt[Revision prompt with judge notes]
+    revision_prompt --> storyteller
+    decision -- Yes or max rounds --> final_story[Final story]
+    final_story --> feedback{Optional user feedback}
+    feedback -- Change request --> feedback_prompt[Feedback revision prompt]
+    feedback_prompt --> feedback_storyteller[Storyteller LLM]
+    feedback_storyteller --> output[Printed story]
+    feedback -- Done --> output
+    eval_set[Eval fixed request set] --> planner_prompt
 ```
 
 ## Prompting Strategy
